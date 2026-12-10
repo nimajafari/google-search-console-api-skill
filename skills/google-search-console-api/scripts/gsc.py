@@ -39,7 +39,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 API_ROOT = os.environ.get("GSC_API_ROOT", "https://searchconsole.googleapis.com").rstrip("/")
 SCOPE_RO = "https://www.googleapis.com/auth/webmasters.readonly"
