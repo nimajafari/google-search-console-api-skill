@@ -1,6 +1,7 @@
 # Google Search Console API Skill
 
 [![Latest release](https://img.shields.io/github/v/release/nimajafari/google-search-console-api-skill)](https://github.com/nimajafari/google-search-console-api-skill/releases/latest)
+[![CI](https://github.com/nimajafari/google-search-console-api-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/nimajafari/google-search-console-api-skill/actions/workflows/ci.yml)
 
 An [Agent Skill](https://agentskills.io/) that teaches your coding agent to use the
 [Google Search Console API](https://developers.google.com/webmaster-tools/about) properly:
@@ -119,6 +120,14 @@ Built from Google's official documentation: [About](https://developers.google.co
 [All your data](https://developers.google.com/webmaster-tools/v1/how-tos/all-your-data), the
 [API reference](https://developers.google.com/webmaster-tools/v1/api_reference_index) and the
 `searchconsole` v1 discovery document.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -v   # mock API, no credentials needed
+```
+
+CI runs the tests and `pyflakes` on Python 3.9 and 3.14. See [AGENTS.md](AGENTS.md) for conventions.
 
 ## Related
 
