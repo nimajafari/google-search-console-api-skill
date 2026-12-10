@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported (gsc.py promises 3.9+) and newest.
+        python: ["3.9", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.9"
+      - name: Compile
+        run: uv run --no-project --python ${{ matrix.python }} python -m py_compile skills/google-search-console-api/scripts/gsc.py tests/*.py
+      - name: Pyflakes
+        run: uvx pyflakes skills/google-search-console-api/scripts/gsc.py tests/
+      - name: Tests (mock API, no credentials)
+        run: uv run --no-project --python ${{ matrix.python }} --with pyyaml python -m unittest discover -s tests -v

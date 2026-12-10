@@ -3,7 +3,8 @@
 Sources: https://developers.google.com/webmaster-tools/v1/searchanalytics/query,
 https://developers.google.com/webmaster-tools/v1/how-tos/search_analytics,
 https://developers.google.com/webmaster-tools/v1/how-tos/all-your-data, and the `searchconsole`
-v1 discovery document.
+v1 discovery document (revision 20261209: the reference page was updated 2026-12-09 with `scope`
+and platform properties).
 
 Exposes the data in the Search Console **Performance** report. Read Google's
 [Performance report help](https://support.google.com/webmasters/answer/6155685) for exactly how
@@ -16,7 +17,8 @@ POST https://searchconsole.googleapis.com/webmasters/v3/sites/{siteUrl}/searchAn
 Scope: webmasters.readonly or webmasters
 ```
 
-`siteUrl` (path, URL-encoded): `https://www.example.com/` (URL-prefix) or `sc-domain:example.com` (Domain).
+`siteUrl` (path, URL-encoded): `https://www.example.com/` (URL-prefix), `sc-domain:example.com` (Domain), or
+`sc-creator-profile:tiktok.com/user/xyz` (platform property). Use the value `sites.list` returns.
 
 ```json
 {
@@ -24,6 +26,7 @@ Scope: webmasters.readonly or webmasters
   "endDate": "YYYY-MM-DD",
   "dimensions": ["string"],
   "type": "string",
+  "scope": "string",
   "dimensionFilterGroups": [{
     "groupType": "and",
     "filters":     [{ "dimension": "string", "operator": "string", "expression": "string" }],
@@ -41,6 +44,7 @@ Scope: webmasters.readonly or webmasters
 | `startDate` / `endDate` | yes | `YYYY-MM-DD` in **PT** (UTC-7/-8). Inclusive. `start ≤ end`. |
 | `dimensions[]` | no | Group-by keys, in order. No dimensions → one total row. Any number, no repeats. |
 | `type` | no | `web` (default), `image`, `video`, `news`, `googleNews`, `discover`, `webMultimodal`. (`searchType` = deprecated alias.) |
+| `scope` | no | `overall` (default): overall performance, including results from generative AI features. `generativeAi`: performance in generative AI features only. `generativeAi` is supported only for `type` `web`, `webMultimodal` or `discover`; data starts **2026-05-18**. |
 | `dimensionFilterGroups[]` | no | All groups must match (AND). |
 | `…groupType` | no | Only `"and"` is supported. |
 | `…filters[]` | no | Single-value filter. Expression max length 4,096 chars. |
@@ -121,6 +125,8 @@ query and impression volume.
 4. **Aggregation**: `byProperty` vs `byPage` count impressions/clicks/position differently
    ([help](https://support.google.com/webmasters/answer/7576553#urlorsite)).
 5. **`type`**: the UI's default is Web. Discover and Google News are separate types, not part of `web`.
+   **`scope`**: `overall` (the default) already includes generative AI features; `generativeAi` is a
+   subset of it, not an addition.
 6. **`dataState`**: the UI shows fresh data. The API default is `final` only.
 7. **Time zone**: dates are PT.
 8. **Wrong math**: CTR and position must be recomputed from sums (`Σclicks/Σimpr`, `Σ(pos·impr)/Σimpr`).
@@ -164,6 +170,15 @@ the last day with data. Add `dataState: "all"` to see fresh days and `metadata.f
 **Brand vs non-brand trend**: `dimensions: ["date","brandedClassification"]` (no `query` filter).
 
 **Hourly**: `dimensions: ["hour"], dataState: "hourly_all"`, range within the last ~10 days.
+
+**Generative AI share**: run the same daily query twice, once with no `scope` (overall) and once
+with `"scope": "generativeAi"`, and divide. Only for `web`, `webMultimodal` and `discover`, and only
+from 2026-05-18:
+
+```json
+{ "startDate": "2026-11-14", "endDate": "2026-11-14", "dimensions": ["page"], "type": "web",
+  "scope": "generativeAi", "rowLimit": 25000 }
+```
 
 **Search appearance (two-step)**:
 

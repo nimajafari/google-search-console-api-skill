@@ -1,6 +1,7 @@
 # Google Search Console API Skill
 
 [![Latest release](https://img.shields.io/github/v/release/nimajafari/google-search-console-api-skill)](https://github.com/nimajafari/google-search-console-api-skill/releases/latest)
+[![CI](https://github.com/nimajafari/google-search-console-api-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/nimajafari/google-search-console-api-skill/actions/workflows/ci.yml)
 
 An [Agent Skill](https://agentskills.io/) that teaches your coding agent to use the
 [Google Search Console API](https://developers.google.com/webmaster-tools/about) properly:
@@ -16,9 +17,9 @@ that in front of the agent, plus a tested CLI that does it correctly.
 ## What it covers
 
 - **Quotas**: every Search Analytics, URL Inspection and other-resource limit, the load-quota cost model, a budgeting worksheet and a retry policy ([LIMITS.md](skills/google-search-console-api/references/LIMITS.md))
-- **Search Analytics**: full request/response schema, all dimensions, `type`s, filter operators, `filterLists`, aggregation, `dataState` / hourly data, branded-query classification, the two-step search appearance pattern, and why numbers don't match the UI ([SEARCH-ANALYTICS.md](skills/google-search-console-api/references/SEARCH-ANALYTICS.md))
+- **Search Analytics**: full request/response schema, all dimensions, `type`s, filter operators, `filterLists`, aggregation, `dataState` / hourly data, generative AI performance (`scope`), branded-query classification, the two-step search appearance pattern, and why numbers don't match the UI ([SEARCH-ANALYTICS.md](skills/google-search-console-api/references/SEARCH-ANALYTICS.md))
 - **URL Inspection**: every result field and enum, a triage table, and bulk-inspection strategy under 2,000/day ([URL-INSPECTION.md](skills/google-search-console-api/references/URL-INSPECTION.md))
-- **Sites and Sitemaps**: permissions, `siteUrl` formats, sitemap health checks ([SITES-AND-SITEMAPS.md](skills/google-search-console-api/references/SITES-AND-SITEMAPS.md))
+- **Sites and Sitemaps**: permissions, `siteUrl` formats (including `sc-creator-profile:` platform properties), sitemap health checks ([SITES-AND-SITEMAPS.md](skills/google-search-console-api/references/SITES-AND-SITEMAPS.md))
 - **Auth and setup**: OAuth scopes, service accounts (and the "add it as a user in Search Console" step), desktop OAuth, gcloud ADC, client libraries for 10 languages ([AUTH-AND-SETUP.md](skills/google-search-console-api/references/AUTH-AND-SETUP.md))
 - **Errors**: a decision table for what to retry and what to fix ([ERRORS.md](skills/google-search-console-api/references/ERRORS.md))
 - **Batch and performance**: gzip, `fields=` partial responses, multipart batch ([BATCH-AND-PERFORMANCE.md](skills/google-search-console-api/references/BATCH-AND-PERFORMANCE.md))
@@ -32,6 +33,8 @@ python3 $S sites                                         # properties + permissi
 python3 $S freshness sc-domain:example.com               # last final day, first incomplete day
 python3 $S query sc-domain:example.com --start 30d --end 3d \
     --dimensions page,query --daily --format csv > gsc.csv
+python3 $S query sc-domain:example.com --start 7d --end 3d \
+    --dimensions date --scope generativeAi               # generative AI features only
 python3 $S inspect sc-domain:example.com --file urls.txt  # summary JSONL, 2,000/day ledger
 python3 $S sitemaps sc-domain:example.com
 python3 $S query ... --dry-run                           # show the request, send nothing
@@ -117,6 +120,14 @@ Built from Google's official documentation: [About](https://developers.google.co
 [All your data](https://developers.google.com/webmaster-tools/v1/how-tos/all-your-data), the
 [API reference](https://developers.google.com/webmaster-tools/v1/api_reference_index) and the
 `searchconsole` v1 discovery document.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -v   # mock API, no credentials needed
+```
+
+CI runs the tests and `pyflakes` on Python 3.9 and 3.14. See [AGENTS.md](AGENTS.md) for conventions.
 
 ## Related
 

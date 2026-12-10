@@ -1,10 +1,10 @@
 ---
 name: google-search-console-api
-description: Work with the Google Search Console API (searchconsole v1 / webmasters v3) — Search Analytics queries, URL Inspection, Sitemaps and Sites — while staying inside its quotas. Use when asked to "pull Search Console data", "export GSC performance data", "query clicks/impressions/CTR/position by page or query", "build a GSC pipeline or dashboard", "get more than 1,000 / 25,000 rows", "inspect URLs / check index status via API", "bulk URL inspection", "submit a sitemap via API", "list Search Console properties", set up OAuth or a service account for Search Console, or debug "quota exceeded", 403 or "User does not have sufficient permission" errors from the Search Console API.
+description: Work with the Google Search Console API (searchconsole v1 / webmasters v3) — Search Analytics queries, URL Inspection, Sitemaps and Sites — while staying inside its quotas. Use when asked to "pull Search Console data", "export GSC performance data", "query clicks/impressions/CTR/position by page or query", "get generative AI / AI Overviews performance from Search Console", "build a GSC pipeline or dashboard", "get more than 1,000 / 25,000 rows", "inspect URLs / check index status via API", "bulk URL inspection", "submit a sitemap via API", "list Search Console properties", set up OAuth or a service account for Search Console, or debug "quota exceeded", 403 or "User does not have sufficient permission" errors from the Search Console API.
 license: MIT
 metadata:
   author: nimajafari
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Google Search Console API
@@ -41,6 +41,7 @@ Root URL: `https://searchconsole.googleapis.com/` (current discovery doc, servic
 
 - **Domain property:** `sc-domain:example.com`
 - **URL-prefix property:** `https://www.example.com/` — scheme, host and **trailing slash** must match exactly what is in Search Console.
+- **Platform property:** `sc-creator-profile:tiktok.com/user/xyz`, a creator profile on YouTube, Instagram, TikTok or X. `sites.list` returns it with `platformProperty: {platform, handle}`.
 - In paths, `siteUrl` and `feedpath` must be **fully URL-encoded** (`https%3A%2F%2Fwww.example.com%2F`, `sc-domain%3Aexample.com`). Client libraries do this for you; raw HTTP does not.
 - Always start by calling `sites.list` and use a `siteUrl` **exactly as returned**. `siteUnverifiedUser` cannot read data.
 
@@ -103,6 +104,7 @@ POST https://searchconsole.googleapis.com/webmasters/v3/sites/sc-domain%3Aexampl
 
 - `dimensions`: `date`, `hour`, `query`, `page`, `country` (ISO 3166-1 alpha-3, lowercase in results, e.g. `usa`), `device` (`DESKTOP`/`MOBILE`/`TABLET`), `searchAppearance`, `brandedClassification`.
 - `type`: `web` (default), `image`, `video`, `news` (News tab), `googleNews` (news.google.com + app), `discover`, `webMultimodal` (Lens / Circle to Search / image uploads). `searchType` is the deprecated alias.
+- `scope`: `overall` (default; includes results from generative AI features) or `generativeAi` (performance in generative AI features only). `generativeAi` works only with `type` `web`, `webMultimodal` or `discover`, and data starts **2026-05-18**.
 - `dimensionFilterGroups[].filters[]`: `{dimension, operator, expression}`; operators `equals` (default, case-sensitive for page/query), `notEquals`, `contains`, `notContains`, `includingRegex`, `excludingRegex` (RE2). Groups are AND-ed; only `groupType: "and"` is supported.
 - `dimensionFilterGroups[].filterLists[]`: multi-value exact match for `country` / `device` (`{"dimension":"country","expressions":["usa","can"]}`). Can't filter the same dimension in both `filters` and `filterLists`.
 - `aggregationType`: `auto` (default), `byPage`, `byProperty` (not for `discover`/`googleNews`), `byNewsShowcasePanel`.
@@ -111,6 +113,7 @@ POST https://searchconsole.googleapis.com/webmasters/v3/sites/sc-domain%3Aexampl
 ### Gotchas
 
 - **Search appearance is two-step**: query with `searchAppearance` as the *only* dimension to list types, then filter `searchAppearance equals <TYPE>` and add other dimensions — one query per type.
+- **Generative AI performance** is a `scope`, not a `type` or dimension: run the same query twice (`overall`, then `generativeAi`) to compare. The default `overall` already includes generative AI results, so don't add the two together.
 - **`brandedClassification`** (`BRANDED` / `NON_BRANDED`): `equals` only; can't be combined with a `query` filter in the same request; data from **2026-02-21** and only for top-level properties with enough volume.
 - Results are sorted by **clicks desc**, except when grouped by `date` (date asc). Ties are arbitrary — don't rely on order for de-duplication.
 - An out-of-range `startRow` returns **200 with zero rows**, not an error. Data exactly on a 25,000 boundary returns an empty next page.
@@ -134,7 +137,7 @@ POST https://searchconsole.googleapis.com/v1/urlInspection/index:inspect
 
 ## Sites and Sitemaps
 
-See [references/SITES-AND-SITEMAPS.md](references/SITES-AND-SITEMAPS.md). `sites.list` → `siteEntry[]` `{siteUrl, permissionLevel}` with `siteOwner` / `siteFullUser` / `siteRestrictedUser` / `siteUnverifiedUser`. `sitemaps.list` → `sitemap[]` with `path`, `lastSubmitted`, `lastDownloaded`, `isPending`, `isSitemapsIndex`, `type`, `errors`, `warnings`, `contents[].submitted` (`contents[].indexed` is deprecated — don't report it). `submit` / `delete` take no body and need the read/write scope. **These are writes. Confirm with the user before calling them.**
+See [references/SITES-AND-SITEMAPS.md](references/SITES-AND-SITEMAPS.md). `sites.list` → `siteEntry[]` `{siteUrl, permissionLevel, platformProperty?}` with `siteOwner` / `siteFullUser` / `siteRestrictedUser` / `siteUnverifiedUser`. `sitemaps.list` → `sitemap[]` with `path`, `lastSubmitted`, `lastDownloaded`, `isPending`, `isSitemapsIndex`, `type`, `errors`, `warnings`, `contents[].submitted` (`contents[].indexed` is deprecated — don't report it). `submit` / `delete` take no body and need the read/write scope. **These are writes. Confirm with the user before calling them.**
 
 ## Authentication and setup
 
@@ -186,7 +189,7 @@ Full map: [references/ERRORS.md](references/ERRORS.md).
 
 `scripts/gsc.py` is a single-file CLI using only the Python 3.9+ standard library. It writes progress to **stderr** and data to **stdout** (JSONL by default, or CSV/JSON). It paginates, splits ranges into one-day queries, throttles, backs off on rate limits, stops on load-quota errors, and keeps a per-property daily ledger for URL Inspection.
 
-Token resolution order: `--token` / `GSC_ACCESS_TOKEN` → `google-auth` Application Default Credentials (if the package is installed; honours `GOOGLE_APPLICATION_CREDENTIALS` for service-account keys) → `gcloud auth application-default print-access-token`.
+Token resolution order: `--token` / `GSC_ACCESS_TOKEN` → `google-auth` Application Default Credentials (if the package is installed; honours `GOOGLE_APPLICATION_CREDENTIALS` for service-account keys) → `gcloud auth application-default print-access-token`. ADC and gcloud tokens are refreshed once on a 401, so runs longer than the ~1-hour token lifetime keep going; a fixed `--token` / `GSC_ACCESS_TOKEN` can't be refreshed.
 
 ```bash
 S=scripts/gsc.py
@@ -197,6 +200,8 @@ python3 $S query sc-domain:example.com --start 2026-11-01 --end 2026-11-14 \
 python3 $S query sc-domain:example.com --start 2026-11-14 --end 2026-11-14 \
     --dimensions query --filter "page:includingRegex:^https://www\.example\.com/blog/" \
     --filter-list country:usa,can --row-limit 100
+python3 $S query sc-domain:example.com --start 7d --end 3d \
+    --dimensions date --scope generativeAi                           # generative AI features only
 python3 $S inspect sc-domain:example.com --file urls.txt            # summary JSONL, respects 2,000/day
 python3 $S sitemaps sc-domain:example.com
 python3 $S query ... --dry-run                                      # print the request, send nothing

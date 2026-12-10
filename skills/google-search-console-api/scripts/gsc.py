@@ -26,10 +26,12 @@ import argparse
 import csv
 import datetime as dt
 import gzip
+import http.client
 import json
 import os
 import random
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -37,7 +39,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 API_ROOT = os.environ.get("GSC_API_ROOT", "https://searchconsole.googleapis.com").rstrip("/")
 SCOPE_RO = "https://www.googleapis.com/auth/webmasters.readonly"
@@ -57,6 +59,9 @@ OPERATORS = {"equals", "notEquals", "contains", "notContains", "includingRegex",
 TYPES = {"web", "image", "video", "news", "googleNews", "discover", "webMultimodal"}
 AGGREGATIONS = {"auto", "byPage", "byProperty", "byNewsShowcasePanel"}
 DATA_STATES = {"final", "all", "hourly_all"}
+SCOPES = {"overall", "generativeAi"}
+GENAI_TYPES = {"web", "webMultimodal", "discover"}   # types that support scope=generativeAi
+GENAI_FIRST_DAY = dt.date(2026, 5, 18)               # generativeAi data starts here
 METRICS = ["clicks", "impressions", "ctr", "position"]
 
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_QUOTA = 0, 1, 2, 3
@@ -174,13 +179,25 @@ def _parse_error(text: str):
     return reason or err.get("status", ""), err.get("message", "")
 
 
+_PER_DAY = re.compile(r"per[ -]?day|daily", re.IGNORECASE)
+
+
 def classify(status: int, text: str) -> str:
-    """-> 'quota' | 'rate' | 'transient' | 'fatal'"""
-    if "quotaExceeded" in text or "dailyLimitExceeded" in text or "load quota" in text.lower():
+    """-> 'quota' | 'rate' | 'transient' | 'fatal'
+
+    'quota' means retrying soon won't help: the Search Analytics load quota (reason quotaExceeded)
+    or a per-day limit. Per-minute/per-second limits are 'rate' and get exponential backoff.
+    """
+    low = text.lower()
+    if "quotaexceeded" in low or "dailylimitexceeded" in low or "load quota" in low:
+        return "quota"
+    # Newer error format (RESOURCE_EXHAUSTED): "Quota exceeded for quota metric '...' and limit
+    # '... per day ...'". The same wording with "per minute" is a rate limit.
+    if "quota exceeded" in low and _PER_DAY.search(text):
         return "quota"
     if any(r in text for r in ("rateLimitExceeded", "userRateLimitExceeded", "concurrentLimitExceeded")):
         return "rate"
-    if status == 429:
+    if status == 429 or "RESOURCE_EXHAUSTED" in text:
         return "rate"
     if status in (500, 502, 503, 504):
         return "transient"
@@ -189,8 +206,10 @@ def classify(status: int, text: str) -> str:
 
 class Client:
     def __init__(self, token: str, min_interval: float, max_retries: int,
-                 wait_on_quota: bool, dry_run: bool):
+                 wait_on_quota: bool, dry_run: bool, refresh=None):
         self.token = token
+        self.refresh = refresh            # callable returning a new token, or None (fixed token)
+        self.timeout = 180.0              # seconds per HTTP request
         self.min_interval = max(0.0, min_interval)
         self.max_retries = max_retries
         self.wait_on_quota = wait_on_quota
@@ -215,6 +234,7 @@ class Client:
             return {}
         data = json.dumps(body).encode() if body is not None else (b"" if method != "GET" else None)
         attempt = 0
+        refreshed = False
         while True:
             self._throttle()
             self.calls += 1
@@ -226,7 +246,7 @@ class Client:
                 **({"Content-Type": "application/json"} if body is not None else {}),
             })
             try:
-                with urllib.request.urlopen(req, timeout=180) as resp:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read()
                     if resp.headers.get("Content-Encoding", "").lower() == "gzip":
                         raw = gzip.decompress(raw)
@@ -239,6 +259,11 @@ class Client:
                     except OSError:
                         pass
                 text = raw.decode("utf-8", "replace")
+                if exc.code == 401 and self.refresh and not refreshed:
+                    refreshed = True      # access tokens last ~1 hour; long runs outlive them
+                    log("HTTP 401; refreshing the access token and retrying once")
+                    self.token = self.refresh()
+                    continue
                 kind = classify(exc.code, text)
                 if kind == "quota":
                     if self.wait_on_quota and not self._quota_waited:
@@ -255,7 +280,10 @@ class Client:
                     time.sleep(delay)
                     continue
                 raise ApiError(exc.code, text) from None
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError,
+                    http.client.HTTPException) as exc:
+                # socket.timeout is only an alias of TimeoutError from Python 3.10; on 3.9 a read
+                # timeout raises it directly. HTTPException covers IncompleteRead and friends.
                 if attempt < self.max_retries:
                     delay = min(64.0, 2.0 ** attempt) + random.random()
                     attempt += 1
@@ -284,20 +312,26 @@ class Writer:
         self.count += 1
         if self.fmt == "jsonl":
             self.fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-        elif self.fmt == "json":
-            self._buf.append(row)
+        elif self.fmt == "json" or not self.fields:
+            self._buf.append(row)     # CSV without fixed columns: buffer to collect every key
         else:
-            if self._csv is None:
-                self._csv = csv.DictWriter(self.fh, fieldnames=self.fields or list(row.keys()),
-                                           extrasaction="ignore")
-                self._csv.writeheader()
-            self._csv.writerow({k: (json.dumps(v) if isinstance(v, (list, dict)) else v)
-                                for k, v in row.items()})
+            self._csv_row(row)
+
+    def _csv_row(self, row: dict) -> None:
+        if self._csv is None:
+            self._csv = csv.DictWriter(self.fh, fieldnames=self.fields, extrasaction="ignore")
+            self._csv.writeheader()
+        self._csv.writerow({k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v)
+                            for k, v in row.items()})
 
     def close(self) -> None:
         if self.fmt == "json":
             json.dump(self._buf, self.fh, ensure_ascii=False, indent=2)
             self.fh.write("\n")
+        elif self.fmt == "csv" and self._buf:
+            self.fields = list(dict.fromkeys(k for row in self._buf for k in row))
+            for row in self._buf:
+                self._csv_row(row)
         self.fh.flush()
         if self.fh is not sys.stdout:
             self.fh.close()
@@ -307,9 +341,11 @@ class Writer:
 
 def cmd_sites(client: Client, args) -> int:
     resp = client.request("GET", "/webmasters/v3/sites")
-    w = Writer(args.format, args.out, ["siteUrl", "permissionLevel"])
+    w = Writer(args.format, args.out, ["siteUrl", "permissionLevel", "platform", "handle"])
     for entry in sorted(resp.get("siteEntry", []), key=lambda e: e.get("siteUrl", "")):
-        w.write({"siteUrl": entry.get("siteUrl"), "permissionLevel": entry.get("permissionLevel")})
+        platform = entry.get("platformProperty") or {}   # set for sc-creator-profile: properties
+        w.write({"siteUrl": entry.get("siteUrl"), "permissionLevel": entry.get("permissionLevel"),
+                 "platform": platform.get("platform"), "handle": platform.get("handle")})
     w.close()
     if w.count == 0 and not client.dry_run:
         log("no properties visible to these credentials (service account not added as a user?)")
@@ -323,10 +359,15 @@ def _sa_path(site: str) -> str:
 def cmd_freshness(client: Client, args) -> int:
     end = today_pt()
     start = end - dt.timedelta(days=args.days)
+    _validate_scope(args.scope, [args.type], start)
     result: dict = {"siteUrl": args.site, "type": args.type, "checkedAtPT": end.isoformat()}
+    if args.scope:
+        result["scope"] = args.scope
     for state in ("final", "all"):
         body = {"startDate": start.isoformat(), "endDate": end.isoformat(),
                 "dimensions": ["date"], "type": args.type, "dataState": state}
+        if args.scope:
+            body["scope"] = args.scope
         resp = client.request("POST", _sa_path(args.site), body)
         days = [r["keys"][0] for r in resp.get("rows", [])]
         result[f"last{'Final' if state == 'final' else 'Fresh'}Date"] = days[-1] if days else None
@@ -339,7 +380,9 @@ def cmd_freshness(client: Client, args) -> int:
     if result.get("lastFinalDate"):
         lag = (end - dt.date.fromisoformat(result["lastFinalDate"])).days
         result["finalLagDays"] = lag
-    print(json.dumps(result, indent=2))
+    w = Writer(args.format, args.out, list(result))
+    w.write(result)
+    w.close()
     return EXIT_OK
 
 
@@ -381,6 +424,17 @@ def _parse_filters(raw_filters: list[str], raw_lists: list[str]) -> list[dict]:
     return [group]
 
 
+def _validate_scope(scope: str | None, types: list[str], start: dt.date) -> None:
+    if scope != "generativeAi":
+        return
+    bad = sorted(set(types) - GENAI_TYPES)
+    if bad:
+        die(f"--scope generativeAi is only supported for type {', '.join(sorted(GENAI_TYPES))}, "
+            f"not {bad}")
+    if start < GENAI_FIRST_DAY:
+        log(f"warning: generativeAi data starts on {GENAI_FIRST_DAY}; earlier days return no rows")
+
+
 def _validate_query(args, dims: list[str]) -> None:
     bad = [d for d in dims if d not in DIMENSIONS]
     if bad:
@@ -403,6 +457,7 @@ def _validate_query(args, dims: list[str]) -> None:
         die("byProperty aggregation isn't allowed when grouping or filtering by page; use auto")
     if args.aggregation == "byProperty" and set(types) & {"discover", "googleNews"}:
         die("byProperty isn't supported for discover / googleNews")
+    _validate_scope(args.scope, types, args.start)
     if args.start > args.end:
         die("--start must be on or before --end")
     if args.end > today_pt():
@@ -424,7 +479,8 @@ def cmd_query(client: Client, args) -> int:
 
     est = len(windows) * len(types)
     log(f"plan: {len(windows)} window(s) x {len(types)} type(s) = {est}+ request(s) "
-        f"({'daily' if args.daily else 'single range'}; dims={dims or 'none'})")
+        f"({'daily' if args.daily else 'single range'}; dims={dims or 'none'}"
+        f"{'; scope=' + args.scope if args.scope else ''})")
     if not args.daily and (args.end - args.start).days > 31 and {"page", "query"} & set(dims):
         log("warning: long range grouped by page/query is the most expensive query shape "
             "(load quota). Consider --daily.")
@@ -443,6 +499,8 @@ def cmd_query(client: Client, args) -> int:
                     body: dict = {"startDate": s.isoformat(), "endDate": e.isoformat(),
                                   "dimensions": dims, "type": t, "rowLimit": page,
                                   "startRow": start_row}
+                    if args.scope:
+                        body["scope"] = args.scope
                     if groups:
                         body["dimensionFilterGroups"] = groups
                     if args.aggregation:
@@ -581,6 +639,9 @@ def cmd_inspect(client: Client, args) -> int:
                 break
             except ApiError as exc:
                 if exc.status == 400:     # bad URL / not under property: record and continue
+                    # Count it: the request reached Google, and over-counting only makes the
+                    # ledger more cautious.
+                    ledger.setdefault(args.site, {})[today] = ledger.get(args.site, {}).get(today, 0) + 1
                     w.write({"url": url, "error": str(exc)})
                     continue
                 raise
@@ -663,9 +724,13 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("site")
     f.add_argument("--days", type=int, default=10, help="look-back window (default 10)")
     f.add_argument("--type", default="web", choices=sorted(TYPES))
+    f.add_argument("--scope", choices=sorted(SCOPES),
+                   help="generativeAi: performance in generative AI features only (web, webMultimodal, "
+                        "discover; data from 2026-05-18)")
 
     q = sub.add_parser("query", parents=[common], help="Search Analytics query with paging",
-                       description="Dates accept YYYY-MM-DD, today, yesterday or -Nd (Pacific Time).")
+                       description="Dates accept YYYY-MM-DD, today, yesterday, today-N or Nd "
+                                   "(N days ago), in Pacific Time.")
     q.add_argument("site", help="sc-domain:example.com or https://www.example.com/")
     q.add_argument("--start", type=parse_day, required=True)
     q.add_argument("--end", type=parse_day, required=True)
@@ -674,6 +739,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--filter", action="append",
                    help="DIM:OP:EXPR or DIM:EXPR (equals). OP: " + ", ".join(sorted(OPERATORS)))
     q.add_argument("--filter-list", action="append", help="country:usa,can or device:MOBILE,TABLET")
+    q.add_argument("--scope", choices=sorted(SCOPES),
+                   help="overall (API default) or generativeAi: performance in generative AI features "
+                        "only (type web, webMultimodal or discover; data from 2026-05-18)")
     q.add_argument("--aggregation", choices=sorted(AGGREGATIONS))
     q.add_argument("--data-state", choices=sorted(DATA_STATES))
     q.add_argument("--row-limit", type=int, default=None,
@@ -711,8 +779,11 @@ def main(argv: list[str] | None = None) -> int:
     qps = args.qps if args.qps and args.qps > 0 else default_qps
     if args.cmd == "inspect" and qps > 10:
         die("URL Inspection is limited to 600/min per property; use --qps 10 or less")
-    token = "DRY-RUN" if args.dry_run else get_token(args.token, SCOPE_RW if write else SCOPE_RO)
-    client = Client(token, 1.0 / qps, args.max_retries, args.wait_on_quota, args.dry_run)
+    scope = SCOPE_RW if write else SCOPE_RO
+    token = "DRY-RUN" if args.dry_run else get_token(args.token, scope)
+    fixed = args.dry_run or bool(args.token or os.environ.get("GSC_ACCESS_TOKEN"))
+    client = Client(token, 1.0 / qps, args.max_retries, args.wait_on_quota, args.dry_run,
+                    refresh=None if fixed else (lambda: get_token(None, scope)))
     try:
         if args.cmd == "sites":
             return cmd_sites(client, args)
@@ -738,7 +809,8 @@ def main(argv: list[str] | None = None) -> int:
                 "service accounts must be added as users on the property in Search Console; "
                 "writes need the webmasters (read/write) scope.")
         elif exc.status == 401:
-            log("hint: token missing/expired or lacks a Search Console scope.")
+            log("hint: token missing/expired or lacks a Search Console scope. A token passed with "
+                "--token or $GSC_ACCESS_TOKEN can't be refreshed; ADC and gcloud tokens are.")
         return EXIT_ERR
     except KeyboardInterrupt:
         log("interrupted")
