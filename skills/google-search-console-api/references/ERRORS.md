@@ -21,7 +21,10 @@ Classic (`webmasters/v3`) format:
 Endpoints served from `searchconsole.googleapis.com` may return the newer format with
 `"status": "PERMISSION_DENIED" | "RESOURCE_EXHAUSTED" | "INVALID_ARGUMENT"` and
 `error.details[]` instead of `error.errors[]`. **Classify on HTTP code + reason/status + message**,
-not on one field.
+not on one field. In that format, Google Cloud quota errors typically read "Quota exceeded for quota
+metric '…' and limit '…'" for both per-minute and per-day limits (Search Console doesn't document the
+exact text). The limit name ("per minute" vs "per day") tells them apart: back off on the first,
+stop on the second.
 
 ## Decision table
 
@@ -34,6 +37,7 @@ not on one field.
 | 403 | `forbidden` | operation not allowed | No |
 | 403 / 429 | `rateLimitExceeded`, `userRateLimitExceeded`, `concurrentLimitExceeded` / `RESOURCE_EXHAUSTED` | QPS/QPM | **Yes**, exponential backoff + jitter |
 | 403 / 429 | `quotaExceeded`, `dailyLimitExceeded` | Search Analytics **load** quota, or a daily quota | See below |
+| 429 | `RESOURCE_EXHAUSTED` with "Quota exceeded … per day" in the message | a **daily** quota (e.g. URL Inspection's 2,000/day/property) | **No.** Stop until the next PT day. |
 | 404 | `notFound` | unknown sitemap/site path, or bad encoding of `siteUrl`/`feedpath` | No |
 | 413 | `batchSizeTooLarge` | > 1,000 calls in a batch | Split |
 | 500 | `internalError` | transient | Yes (bounded) |
@@ -72,7 +76,9 @@ def call_with_backoff(req, max_attempts=6):
             return req.execute()
         except HttpError as e:
             text = (e.content or b"").decode("utf-8", "replace")
-            if "quotaExceeded" in text or "dailyLimitExceeded" in text:
+            low = text.lower()
+            if "quotaexceeded" in low or "dailylimitexceeded" in low or (
+                    "quota exceeded" in low and ("per day" in low or "daily" in low)):
                 raise                       # load/daily quota: handle at the job level (15-min wait or stop)
             if e.resp.status in (429, 500, 503) or any(r in text for r in RETRY_REASONS):
                 time.sleep(min(64, 2 ** attempt) + random.random())

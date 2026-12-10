@@ -12,8 +12,8 @@ Quota (both resources): **20 QPS / 200 QPM per user**, 100,000,000 QPD per proje
 
 | Method | HTTP | Scope | Body / response |
 |---|---|---|---|
-| `list` | `GET /sites` | readonly | → `{ "siteEntry": [ {siteUrl, permissionLevel} ] }` |
-| `get` | `GET /sites/{siteUrl}` | readonly | → `{siteUrl, permissionLevel}` |
+| `list` | `GET /sites` | readonly | → `{ "siteEntry": [ {siteUrl, permissionLevel, platformProperty?} ] }` |
+| `get` | `GET /sites/{siteUrl}` | readonly | → `{siteUrl, permissionLevel, platformProperty?}` |
 | `add` | `PUT /sites/{siteUrl}` | **webmasters** | no body → empty |
 | `delete` | `DELETE /sites/{siteUrl}` | **webmasters** | no body → empty |
 
@@ -21,7 +21,11 @@ Quota (both resources): **20 QPS / 200 QPM per user**, 100,000,000 QPD per proje
 ([permissions help](https://support.google.com/webmasters/answer/2451999)).
 
 Notes:
-- `siteUrl` examples: `http://www.example.com/` (URL-prefix) or `sc-domain:example.com` (Domain).
+- `siteUrl` examples: `http://www.example.com/` (URL-prefix), `sc-domain:example.com` (Domain), or
+  `sc-creator-profile:tiktok.com/user/xyz` (platform property).
+- `platformProperty` is set only for platform properties (`siteUrl` starting with
+  `sc-creator-profile:`): `platform` is `youtube`, `instagram`, `tiktok` or `x`, and `handle` (optional)
+  is the profile handle on that platform. `gsc.py sites` outputs both as `platform` / `handle` columns.
 - `sites.add` adds the property to the user's account, but **doesn't verify it**. Until it is
   verified through another channel (DNS, HTML file, etc.), the permission is `siteUnverifiedUser`
   and data calls fail.
